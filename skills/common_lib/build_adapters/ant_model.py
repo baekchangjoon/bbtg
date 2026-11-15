@@ -47,6 +47,7 @@ class JavacTask:
     source: Optional[str]
     items: tuple = field(default=(), repr=False, compare=False)       # (("pathstr", s) | ("ref", id) | ("el", Element)) 선언 순서
     owner: str = ""
+    debug: Optional[str] = None                      # <javac debug> (기본 off — 줄 번호 없음; agent 사이트 매칭에 필요, 4d Task 23)
 
 
 @dataclass
@@ -350,7 +351,7 @@ def _javac_from(model: AntModel, owner: str, attrs: dict, el) -> JavacTask:
     def opt(key):
         return _expand_strict(model, attrs[key]) if attrs.get(key) else None
     return JavacTask(tuple(dict.fromkeys(srcdirs)), destdir, tuple(refs), tuple(inline), opt("release"), opt("target"), opt("source"),
-                     tuple(items), owner)
+                     tuple(items), owner, opt("debug"))
 
 
 def _javacs(model: AntModel, target: str) -> list:

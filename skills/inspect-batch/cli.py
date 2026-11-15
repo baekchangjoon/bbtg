@@ -156,7 +156,29 @@ def _tool_reason(build_id, module, opts):
     return toolchain.build_tool_reason(build_id, release, getattr(opts, "tool_java_home", None))
 
 
-def _scope_reasons(entry: dict, sc: _Scope, build_id, layout_reason, interim=None) -> None:
+ANT_NO_LINES = ("trigger_unavailable: ant <javac> compiles without line numbers (debug off) — bbtg agent sites are matched by source line; "
+                "set debug=\"true\" on <javac>")
+
+
+def _ant_line_reason(build_id, root, opts):
+    """4d Task 23: Ant <javac> debug 꺼짐(기본) → agent 경로 엔트리에 붙일 사유, 아니면 None. 판정 실패(레이아웃 사유)는 그 사유가 따로 막는다."""
+    if build_id != "ant":
+        return None
+    try:
+        from common_lib.build_adapters.ant import AntAdapter
+        return None if AntAdapter().line_numbers(root, opts) else ANT_NO_LINES
+    except Exception:                                            # noqa: BLE001 — 빌드 파일 해석 실패는 layout_reason 이 이미 낸다
+        return None
+
+
+def _agent_sites(entry: dict) -> bool:
+    """agent 경로 엔트리인가 — 저장 batch-map 은 agent.sites·trigger.paths, --list 행은 trigger_kind(*.hardcoded = 재정의 수단 없음 → agent)."""
+    trig = entry.get("trigger") or {}
+    return bool((entry.get("agent") or {}).get("sites") or "agent" in (trig.get("paths") or [])
+                or str(entry.get("trigger_kind") or trig.get("kind") or "").endswith(".hardcoded"))
+
+
+def _scope_reasons(entry: dict, sc: _Scope, build_id, layout_reason, interim=None, line_reason=None) -> None:
     """§4.5: Boot 런타임인데 빌드가 Ant·Eclipse 면 build_unsupported: boot app requires maven or gradle (<build>) — F1·F6 포함 모든 Boot 진입점.
     비 Boot 런타임은 도구 JDK 사유(Ant·Eclipse, Task 20 — 인자 이름 interim 은 호출부 호환; 임시 사유 탐침은 Task 21 이 지웠다).
     레이아웃 사유(예: maven property unresolved)는 모든 진입점에 (fail closed)."""
@@ -167,6 +189,8 @@ def _scope_reasons(entry: dict, sc: _Scope, build_id, layout_reason, interim=Non
         forms.add_reason(entry, interim)
     if layout_reason:
         forms.add_reason(entry, layout_reason)
+    if line_reason and _agent_sites(entry):
+        forms.add_reason(entry, line_reason)
 
 
 def _scan_resident_safe(src_root: Path, parser, root: Path, build: str, batch_jobs, project=None) -> dict:
@@ -473,7 +497,7 @@ def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, 
         for e in scope_eps:
             _finish(e, sc.rt, probe)
             e["module"] = sc.path               # spec §5.5 — 단일 모듈은 "." (골든 정규화)
-            _scope_reasons(e, sc, build_id, layout_reason, interim)
+            _scope_reasons(e, sc, build_id, layout_reason, interim, _ant_line_reason(build_id, root, opts))
         eps += scope_eps
     if runs > 1:
         warnings = list(dict.fromkeys(warnings))
@@ -618,7 +642,7 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
     rt, build = sc.rt, sc.build
     _finish(job, rt, probe)
     job["module"] = sc.path
-    _scope_reasons(job, sc, build_id, layout_reason, _tool_reason(build_id, sc.module, opts))
+    _scope_reasons(job, sc, build_id, layout_reason, _tool_reason(build_id, sc.module, opts), _ant_line_reason(build_id, root, opts))
     if qual is not None:                        # spec §5.5: 모듈 접두 이름 — batch-map 파일도 모듈별로 (같은 file_stem 덮어쓰기 방지)
         job["name"] = "%s:%s" % (qual, job.get("name"))
         if job.get("file_stem"):

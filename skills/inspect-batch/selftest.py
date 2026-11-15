@@ -5097,6 +5097,22 @@ _cm23 = {n: [r for r in (e.get("generation_reasons") or []) if "not found in sou
 check("REQ-597a: legacy-ant CronMain cron4j tasks declared as nested static classes (NightlyTask/AuditTask) resolve — no 'task class … not found' / 'no observable effect' reasons",
       _cm23, {"com.example.legacy.CronMain#execute@0": [], "com.example.legacy.CronMain#execute@1": []})   # 엔트리 이름 = 작업 메서드 (Cron4jMain#execute@0 과 같은 규칙)
 
+# ─── 4d Task 23 (E2E-V5 재현): bbtg agent 는 사이트를 호출 프레임의 소스 줄로 찾는다 — Ant <javac> 기본(debug 꺼짐)은 줄 번호가 없어
+# agent 가 조용히 아무것도 하지 않고 readiness 시한 초과로 끝났다. 판정 단계에서 agent 경로 엔트리를 사유로 막는다(fail closed, spec §1.4)
+_LINE23 = "trigger_unavailable: ant <javac> compiles without line numbers (debug off) — bbtg agent sites are matched by source line; set debug=\"true\" on <javac>"
+_dbg23 = {}
+for _mode23 in ("off", "on"):
+    _ad23 = _copy_fx(_REPO / "tests" / "variants" / "legacy-ant")
+    _bx23 = _ad23 / "build.xml"
+    _txt23 = _bx23.read_text(encoding="utf-8").replace(' debug="true"', "")
+    if _mode23 == "on":
+        _txt23 = _txt23.replace("<javac ", '<javac debug="true" ', 1)
+    _bx23.write_text(_txt23, encoding="utf-8")
+    _dbg23[_mode23] = {n: _LINE23 in (e.get("generation_reasons") or []) for n, e in _rows(_ad23).items()}
+check("REQ-597a: ant <javac> without debug=\"true\" → agent-path entries (TimerMain Timer, CronMain cron4j) carry the line-number reason; debug=\"true\" → none",
+      _dbg23, {"off": {"com.example.legacy.TimerMain#main@1": True, "com.example.legacy.CronMain#execute@0": True, "com.example.legacy.CronMain#execute@1": True},
+               "on": {"com.example.legacy.TimerMain#main@1": False, "com.example.legacy.CronMain#execute@0": False, "com.example.legacy.CronMain#execute@1": False}})
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

@@ -116,6 +116,11 @@ class AntAdapter(BuildAdapter):
             out.append(path)
         return out
 
+    def line_numbers(self, root, opts) -> bool:
+        """대상 <javac> 가 줄 번호를 남기는가 (debug="true|on|yes"). Ant 기본은 off(-g:none) — bbtg agent 는 호출 프레임의 소스 줄로 사이트를 찾는다 (4d Task 23)."""
+        res = self._resolve(Path(root), self._opts(Path(root), opts))
+        return bool(res.javac is not None and str(res.javac.debug or "").strip().lower() in ("true", "on", "yes"))
+
     def layout(self, root, opts):
         root = Path(root)
         _OPTS_BY_ROOT[str(root.resolve())] = opts
