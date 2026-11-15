@@ -5089,6 +5089,14 @@ for _fx23 in (_REPO / "tests" / "variants" / "springboot2-batch", _REPO / "tests
 check("REQ-586a: inspect-batch --job on Boot 2 → launch.property spring.batch.job.names (adapter boot2); Boot 3 keeps spring.batch.job.name (green before and after)",
       _lp23, {"springboot2-batch": (0, "spring.batch.job.names", "boot2"), "springboot-batch": (0, "spring.batch.job.name", "boot3")})
 
+# ─── 4d Task 23 (E2E-V5 재현): cron4j 작업이 바깥 클래스 안의 static 중첩 클래스(legacy-ant CronMain.NightlyTask)여도 작업 본문을 찾는다 ───
+_la23 = _copy_fx(_REPO / "tests" / "variants" / "legacy-ant")
+_rows23 = _rows(_la23)
+_cm23 = {n: [r for r in (e.get("generation_reasons") or []) if "not found in sources" in r or "no observable effect" in r]
+         for n, e in _rows23.items() if n.startswith("com.example.legacy.CronMain#")}
+check("REQ-597a: legacy-ant CronMain cron4j tasks declared as nested static classes (NightlyTask/AuditTask) resolve — no 'task class … not found' / 'no observable effect' reasons",
+      _cm23, {"com.example.legacy.CronMain#execute@0": [], "com.example.legacy.CronMain#execute@1": []})   # 엔트리 이름 = 작업 메서드 (Cron4jMain#execute@0 과 같은 규칙)
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

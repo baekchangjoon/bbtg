@@ -621,12 +621,37 @@ def _task_job(ctx: _Ctx, k: _K, mem: dict, expr: str, pos: int, line: int):
             mm = target.method("execute") or target.method("run")
             if mm is not None:
                 return target, mm["name"], mm["name"], [(target, mm["body"])], None
+        nested = _nested_task(k, new.group(1).split(".")[-1])
+        if nested is not None:                         # 4d Task 23: `static class NightlyTask extends Task` 처럼 바깥 클래스 안의 중첩 작업 클래스 — 본문은 바깥 클래스 문맥(정적 호출)으로 푼다
+            return k, nested[0], nested[0], [(k, nested[1])], None
         return None, None, "run", [], "trigger_unavailable: cron4j task class %s not found in sources (%s:%d)" % (new.group(1), k.name, line)
     if re.fullmatch(r"(?:this\s*\.\s*)?\w+", e):
         init, m2 = _resolve_expr(ctx, k, mem, e, pos)
         if init and init != e:
             return _task_job(ctx, k, m2, init, len(m2["body"]), line)
     return None, None, "run", [], "trigger_unavailable: cron4j task not statically resolvable (%s at %s:%d)" % (e, k.name, line)
+
+
+_NESTED_CLASS = r"\bclass\s+%s\b[^{;]*"
+_TASK_METHOD = re.compile(r"\b(?:public\s+|protected\s+)?void\s+(execute|run)\s*\(")
+
+
+def _nested_task(k: _K, simple: str):
+    """바깥 클래스 k 안의 중첩 클래스 simple 의 execute(…)·run() 본문 → (메서드 이름, 본문) | None. 첫 매치만, 중첩 클래스는 한 단계."""
+    m = re.search(_NESTED_CLASS % re.escape(simple), k.masked)
+    blk = _dr._block_after(k.masked, m.end()) if m else None
+    if not blk:
+        return None
+    inner = k.masked[blk[0] + 1:blk[1]]
+    mm = _TASK_METHOD.search(inner)
+    body = _dr._block_after(inner, _ds._match(inner, inner.find("(", mm.end() - 1), "(", ")") + 1) if mm else None
+    if body is None:
+        j = inner.find("{", mm.end()) if mm else -1          # throws 절이 있으면 { 까지 건너뛴다
+        body = (j, _ds._match(inner, j, "{", "}")) if j >= 0 else None
+    if not body:
+        return None
+    off = blk[0] + 1
+    return mm.group(1), k.src[off + body[0] + 1:off + body[1]]
 
 
 def _cron4j_sites(ctx: _Ctx, k: _K) -> list:
