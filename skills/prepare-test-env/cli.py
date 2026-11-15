@@ -1573,6 +1573,9 @@ class TestEnvDetector:
                 section["app_artifact"] = bcls()._select_jar(self.root, self.module)
             except (BuildUnsupported, BuildFailed) as exc:   # jar 없음/모호 — 정적 예측을 두고 경고 (레시피 COPY 가 실패하면 빌드 단계가 드러낸다)
                 self.module_warnings.append("app_artifact_unresolved: %s" % exc)
+        if (self.resolve_classpath and self._submodule() and not section.get("jar") and section.get("strategy") == "copy_dependencies" and section.get("app_artifact")
+                and (self.root / section["app_artifact"]).is_file()):
+            section["jar"] = section["app_artifact"]         # 4d Task 23: 하위 모듈 — 이 실행이 패키징한 jar(프로브 artifact_sha256·jar_digest 의 기준, 이전에는 None 이라 프로브가 막혔다)
         cron_libs = agent_plan.cron_lib_versions(self._classpath_jars(section.get("jar"), section.get("lib_dir")))   # 4c spec §5.4 — 게이트는 탐지 결과가 아니라 jar 존재 (F-I7)
         if cron_libs:
             section["cron_libs"] = cron_libs

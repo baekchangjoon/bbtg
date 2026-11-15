@@ -1602,12 +1602,38 @@ def _mmg_resolved23():
     rt = out.get("runtime") or {}
     static = (pte.TestEnvDetector(root, build_opts=BuildOptions(module="batch-app")).analyze().get("runtime") or {}).get("app_artifact")
     copies = [ln for ln in ((out.get("recipes") or {}).get("dockerfile_batch_plain") or "").splitlines() if ln.startswith("COPY ")]
-    return rt.get("unsupported"), rt.get("app_artifact"), copies[:1], static
+    return rt.get("unsupported"), rt.get("app_artifact"), copies[:1], static, rt.get("jar")
 
 
-check("REQ-589b: multimodule-gradle --module batch-app --resolve-classpath → app_artifact + Dockerfile COPY = the built jar batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar (static prediction unchanged)",
+check("REQ-589b: multimodule-gradle --module batch-app --resolve-classpath → app_artifact + Dockerfile COPY = the built jar batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar (static prediction unchanged); runtime jar = that jar (probe/jar_digest)",
       _guard14(_mmg_resolved23),
-      (None, "batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar", ["COPY batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar /app/app.jar"], "batch-app/build/libs/batch-app.jar"))
+      (None, "batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar", ["COPY batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar /app/app.jar"], "batch-app/build/libs/batch-app.jar",
+       "batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar"))
+
+
+def _mm_resolved_jar23():
+    """Maven 하위 모듈: --resolve-classpath 가 패키징한 뒤 runtime.json jar(probe_forms.artifact_sha256·jar_digest 의 기준)가 None 이면 프로브가 'jar(None) 없음' 으로 막힌다."""
+    root = _mmf18.materialize(Path(tempfile.mkdtemp(prefix="pte23-mm-")) / "mm")
+
+    def runner(cmd, cwd, timeout=900):
+        jar = Path(cwd) / "batch-app" / "target" / "batch-app-1.0.0-SNAPSHOT.jar"
+        jar.parent.mkdir(parents=True, exist_ok=True)
+        if not jar.exists():
+            import zipfile as _zf23
+            with _zf23.ZipFile(jar, "w") as z:
+                z.writestr("a/A.class", b"x")
+        (Path(cwd) / "batch-app" / "target" / "bbtg-lib").mkdir(parents=True, exist_ok=True)
+        return 0, ""
+    det = pte.TestEnvDetector(root, resolve_classpath=True, build_opts=BuildOptions(module="batch-app"))
+    det.cp_runner = runner
+    out = det.analyze()
+    pte.save_runtime(out, root)
+    saved = _json4b.loads((root / ".bbtg/artifacts/test-env/runtime.json").read_text(encoding="utf-8"))
+    return (out.get("runtime") or {}).get("jar"), bool(saved.get("jar_digest"))
+
+
+check("REQ-604b: multimodule --module batch-app --resolve-classpath (after packaging) → runtime jar batch-app/target/batch-app-1.0.0-SNAPSHOT.jar + jar_digest recorded",
+      _guard14(_mm_resolved_jar23), ("batch-app/target/batch-app-1.0.0-SNAPSHOT.jar", True))
 
 # ─── 4d Task 20: E2E-V7 음성 판정 — no build file · ant 레이아웃 사유의 fail closed 탐지 · 도구 JDK 사유 (REQ-599a·597c·600b) ───
 def _nobuild20():
