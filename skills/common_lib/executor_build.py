@@ -217,6 +217,14 @@ def resolve(root, opts: Optional[BuildOptions] = None, runtime: Optional[dict] =
     return BuildContext(root, cls.id, cls, adapter, layout, module, opts, runtime, java_release, list(bres["warnings"]) + list(layout.warnings))
 
 
+def compose_for_tests(ctx, compose) -> str:
+    """테스트 JVM launch-argv 의 compose 경로 (4d Task 23). 하위 모듈 테스트는 모듈 디렉터리에서 돈다(mvn -pl M·gradle :M:test 의 작업 디렉터리) —
+    상대 경로면 런처의 `docker compose -f` 가 <module>/docker 를 찾는다. 모듈 "." 은 주어진 값 그대로(4c argv 바이트 동일, REQ-599c)."""
+    if ctx is None or getattr(ctx.module, "path", ".") in (".", "") or Path(str(compose)).is_absolute():
+        return str(compose)
+    return str(Path(ctx.root) / str(compose))
+
+
 CLASSPATH_CHANGED = "%s classpath changed after build — re-run prepare-test-env --resolve-classpath"
 
 

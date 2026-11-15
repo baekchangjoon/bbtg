@@ -685,7 +685,7 @@ def main():
     allowance = recommended_allowance(float(startup.get("startup_seconds") or 0), allowance_parallelism(a.batch_parallelism))
     launcher_class = ((test_env.get("scheduled") or {}).get("launcher_class")) or startup.get("launcher_class") or ""
     props = build_sys_props("", a.db_url, db_user, db_password, a.wiremock_url, {}, password_env=True) + parallelism_props(a.batch_parallelism) \
-        + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
+        + build_batch_sys_props(run_id, executor_build.compose_for_tests(ctx, a.docker_compose), project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % run_dir_path, "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + build_scheduled_sys_props(a.db_url, a.db_admin_user, admin_password, launcher_class, allowance, a.max_await_seconds,
                                     project_dir / ".bbtg/artifacts/batch-map", quartz_on_classpath(test_env, project_dir, ctx), schema_base or "",

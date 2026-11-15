@@ -2413,6 +2413,19 @@ _src23 = (_SKILL / "cli.py").read_text(encoding="utf-8")
 check("REQ-598a: run-batch-job stale_support_classes gets the module test root (bbtg-test/java for Eclipse/Ant)",
       "stale_support_classes(project_dir, ctx.module.root(project_dir) / ctx.module.test_source_root)" in _src23, True)
 
+# 4d Task 23 (E2E-V4 재현): 하위 모듈 테스트 JVM 의 작업 디렉터리는 모듈(mvn -pl M·gradle :M:test) — launch-argv 의 compose 경로가 상대면
+# BatchLauncher/ScheduledLauncher 의 `docker compose -f docker/docker-compose.yml` 이 <module>/docker 를 찾아 즉시 실패(exit 1, 0.1초)했다
+from common_lib import executor_build as _eb23  # noqa: E402
+import types as _ty23  # noqa: E402
+_ctx23 = lambda path: _ty23.SimpleNamespace(root=Path("/p/root"), module=_ty23.SimpleNamespace(path=path))
+check("REQ-604b: compose path for test launch-argv — module \".\" keeps the given relative path (4c byte-equal), submodule → absolute <root>/<compose>",
+      (_eb23.compose_for_tests(_ctx23("."), "docker/docker-compose.yml"), _eb23.compose_for_tests(_ctx23("batch-app"), "docker/docker-compose.yml"),
+       _eb23.compose_for_tests(_ctx23("batch-app"), "/abs/c.yml")),
+      ("docker/docker-compose.yml", "/p/root/docker/docker-compose.yml", "/abs/c.yml"))
+_srcs23 = [(_SKILL / "cli.py").read_text(encoding="utf-8"), (_SKILL.parent / "run-scheduled-job" / "cli.py").read_text(encoding="utf-8")]
+check("REQ-604b: run-batch-job and run-scheduled-job pass compose_for_tests(ctx, a.docker_compose) to build_batch_sys_props",
+      ["build_batch_sys_props(run_id, executor_build.compose_for_tests(ctx, a.docker_compose)," in s for s in _srcs23], [True, True])
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))

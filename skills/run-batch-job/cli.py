@@ -541,7 +541,7 @@ def main():
             print("❌ %s" % e)
         sys.exit(EXIT_PRECHECK)
     props = build_sys_props("", a.db_url, a.db_user, a.db_password, a.wiremock_url, {}, password_env=True) + parallelism_props(a.batch_parallelism) \
-        + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
+        + build_batch_sys_props(run_id, executor_build.compose_for_tests(ctx, a.docker_compose), project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % (project_dir / ".bbtg/artifacts/batch-runs" / run_id), "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + tag_props(a.include_tags, build)
     ferrs = forms_precheck(project_dir, compose_path, build)           # --probe-forms 분기는 이보다 앞(install_signal_cleanup 보다도 앞)에서 끝난다(Task 12, #7)
